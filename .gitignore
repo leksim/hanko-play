@@ -1,6 +1,7 @@
 # Python
 backend/.venv/
 backend/sessions/
+backend/device_keys/
 backend/.pytest_cache/
 **/__pycache__/
 *.pyc

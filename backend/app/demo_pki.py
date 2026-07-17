@@ -164,6 +164,134 @@ def generate_demo_pki(pki_dir: Path, key_type: KeyType) -> DemoPKI:
     )
 
 
+def issue_leaf_for_external_key(
+    pki_dir: Path,
+    key_type: KeyType,
+    spki_der: bytes,
+    subject_cn: str = "eCitizen Document Signer",
+) -> DemoPKI:
+    """
+    Like generate_demo_pki, but the end-entity (leaf) certificate is issued
+    around an *externally held* public key -- the device's hardware-backed
+    ECDSA P-256 key whose private half never leaves the Keystore/Secure
+    Enclave. The server therefore never possesses the signing key; it only
+    binds the supplied public key into a cert chained to the demo root CA.
+
+    `spki_der` is a DER-encoded X.509 SubjectPublicKeyInfo (exactly what
+    Android's `PublicKey.getEncoded()` / iOS SecKey external representation,
+    re-wrapped as SPKI, produce).
+
+    No signer_key.pem is written -- an empty placeholder is left so the
+    unchanged load_demo_pki()/finish() path can still read the directory.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    device_pubkey = serialization.load_der_public_key(spki_der)
+
+    # Root CA is still server-generated (this stands in for your real PKI's
+    # issuing CA). Only the leaf is bound to the device's public key.
+    root_key = _make_key(key_type)
+    root_name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, "eCitizen Demo Issuing CA"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "eCitizen"),
+        ]
+    )
+    root_cert = (
+        x509.CertificateBuilder()
+        .subject_name(root_name)
+        .issuer_name(root_name)
+        .public_key(root_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()),
+            critical=False,
+        )
+        .sign(root_key, _signing_hash(key_type))
+    )
+
+    leaf_name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, subject_cn),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "eCitizen"),
+        ]
+    )
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(leaf_name)
+        .issuer_name(root_name)
+        .public_key(device_pubkey)  # <-- the device's public key, not ours
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=True,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(device_pubkey),
+            critical=False,
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()),
+            critical=False,
+        )
+        .sign(root_key, _signing_hash(key_type))
+    )
+
+    root_cert_pem = root_cert.public_bytes(serialization.Encoding.PEM)
+    leaf_cert_pem = leaf_cert.public_bytes(serialization.Encoding.PEM)
+
+    pki_dir.mkdir(parents=True, exist_ok=True)
+    root_cert_path = pki_dir / "root_ca.pem"
+    leaf_cert_path = pki_dir / "signer_cert.pem"
+    leaf_key_path = pki_dir / "signer_key.pem"
+    root_cert_path.write_bytes(root_cert_pem)
+    leaf_cert_path.write_bytes(leaf_cert_pem)
+    # No private key server-side: leave an empty placeholder so the existing
+    # load_demo_pki()/finish() path (which reads but never uses the leaf key
+    # in the external-signer flow) keeps working unchanged.
+    leaf_key_path.write_bytes(b"")
+
+    return DemoPKI(
+        key_type=key_type,
+        root_cert_pem=root_cert_pem,
+        leaf_cert_pem=leaf_cert_pem,
+        leaf_key_pem=b"",
+        root_cert_path=root_cert_path,
+        leaf_cert_path=leaf_cert_path,
+        leaf_key_path=leaf_key_path,
+    )
+
+
 def load_demo_pki(pki_dir: Path, key_type: KeyType) -> DemoPKI:
     """Reloads a previously-generated DemoPKI from disk (for resuming after a restart)."""
     root_cert_path = pki_dir / "root_ca.pem"

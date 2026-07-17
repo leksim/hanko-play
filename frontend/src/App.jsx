@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { createSession, prepare, finish } from "./api";
+import { createSession, prepare, finish, getLatestDeviceKey } from "./api";
 import Stepper from "./components/Stepper";
 import UploadStep from "./steps/UploadStep";
 import PlaceFieldStep from "./steps/PlaceFieldStep";
 import KeyCertStep from "./steps/KeyCertStep";
 import PrepareStep from "./steps/PrepareStep";
 import SignExternallyStep from "./steps/SignExternallyStep";
+import WaitForPhoneStep from "./steps/WaitForPhoneStep";
 import EmbedValidateStep from "./steps/EmbedValidateStep";
 import DownloadStep from "./steps/DownloadStep";
 
@@ -20,6 +21,7 @@ export default function App() {
   const [prepareState, setPrepareState] = useState(IDLE);
   const [finishState, setFinishState] = useState(IDLE);
   const [signatureCount, setSignatureCount] = useState(0);
+  const [phoneMode, setPhoneMode] = useState(false);
 
   // Guards React 19 StrictMode's dev-only double-invoke of mount effects.
   // No cancellation flag here on purpose: the ref alone is enough since
@@ -38,9 +40,41 @@ export default function App() {
   const handleKeyTypeChosen = (keyType) => {
     setStep(4);
     setPrepareState({ status: "loading" });
+
+    if (keyType === "phone") {
+      setPhoneMode(true);
+      // Bind the cert to the device key the phone already registered.
+      getLatestDeviceKey()
+        .then((key) =>
+          prepare(sessionId, {
+            ...fieldSpec,
+            key_type: "ecdsa_p256",
+            device_key_id: key.device_key_id,
+          })
+        )
+        .then((result) => setPrepareState({ status: "done", result }))
+        .catch((e) =>
+          setPrepareState({
+            status: "error",
+            error:
+              e.message +
+              " — has the phone tapped 'Register signing key' yet?",
+          })
+        );
+      return;
+    }
+
+    setPhoneMode(false);
     prepare(sessionId, { ...fieldSpec, key_type: keyType })
       .then((result) => setPrepareState({ status: "done", result }))
       .catch((e) => setPrepareState({ status: "error", error: e.message }));
+  };
+
+  // Phone signed + called /finish itself; adopt the timeline entry as result.
+  const handlePhoneSigned = (timelineEntry) => {
+    setFinishState({ status: "done", result: timelineEntry });
+    setSignatureCount((c) => c + 1);
+    setStep(6);
   };
 
   const handleSigned = (signatureBase64) => {
@@ -59,6 +93,7 @@ export default function App() {
     setFieldSpec(null);
     setPrepareState(IDLE);
     setFinishState(IDLE);
+    setPhoneMode(false);
     setStep(2);
   };
 
@@ -73,6 +108,23 @@ export default function App() {
       </p>
 
       {error && <p className="text-sm text-red-600 mb-4">{error}</p>}
+
+      {sessionId && (
+        <div className="mb-6 flex items-center gap-2 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 px-3 py-2 text-sm">
+          <span className="text-gray-500">Session ID</span>
+          <code className="font-mono text-gray-900 dark:text-gray-100 break-all">
+            {sessionId}
+          </code>
+          <button
+            type="button"
+            onClick={() => navigator.clipboard?.writeText(sessionId)}
+            className="ml-auto shrink-0 rounded border border-gray-300 dark:border-gray-600 px-2 py-0.5 text-xs hover:bg-gray-100 dark:hover:bg-gray-700"
+            title="Copy session ID"
+          >
+            Copy
+          </button>
+        </div>
+      )}
 
       {!sessionId ? (
         <p className="text-sm text-gray-500">Starting session…</p>
@@ -111,13 +163,21 @@ export default function App() {
             />
           )}
 
-          {step === 5 && prepareState.status === "done" && (
-            <SignExternallyStep
-              sessionId={sessionId}
-              prepared={prepareState.result}
-              onSigned={handleSigned}
-            />
-          )}
+          {step === 5 &&
+            prepareState.status === "done" &&
+            (phoneMode ? (
+              <WaitForPhoneStep
+                sessionId={sessionId}
+                prepared={prepareState.result}
+                onPhoneSigned={handlePhoneSigned}
+              />
+            ) : (
+              <SignExternallyStep
+                sessionId={sessionId}
+                prepared={prepareState.result}
+                onSigned={handleSigned}
+              />
+            ))}
 
           {step === 6 && (
             <EmbedValidateStep

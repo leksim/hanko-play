@@ -19,6 +19,11 @@ export async function createSession() {
   return res.json();
 }
 
+export async function getLatestDeviceKey() {
+  const res = await request("/device-keys/latest");
+  return res.json();
+}
+
 export async function uploadPdf(sessionId, file) {
   const form = new FormData();
   form.append("file", file);

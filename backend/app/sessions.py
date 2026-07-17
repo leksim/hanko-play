@@ -54,3 +54,40 @@ def session_exists(session_id: str) -> bool:
         return session_dir(session_id).is_dir()
     except ValueError:
         return False
+
+
+def list_pending() -> list[dict]:
+    """
+    Sessions that have been prepared (a `state.json` + signed_attrs exist for a
+    revision) but not yet signed (no `signed_<rev>.pdf`). Newest first — this is
+    what the phone grabs so it can sign the document the web just prepared,
+    without anyone typing a session id.
+    """
+    if not SESSIONS_ROOT.exists():
+        return []
+    pending = []
+    for d in SESSIONS_ROOT.iterdir():
+        state_file = d / "state.json"
+        if not d.is_dir() or not state_file.exists():
+            continue
+        try:
+            state = json.loads(state_file.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        revision = state.get("revision")
+        if revision is None:
+            continue
+        # Prepared but the signed output for this revision isn't there yet.
+        if (d / f"signed_{revision}.pdf").exists():
+            continue
+        meta = read_meta(d.name) if meta_path(d.name).exists() else {}
+        pending.append(
+            {
+                "session_id": d.name,
+                "revision": revision,
+                "original_filename": meta.get("original_filename"),
+                "prepared_at": state_file.stat().st_mtime,
+            }
+        )
+    pending.sort(key=lambda r: r["prepared_at"], reverse=True)
+    return pending

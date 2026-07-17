@@ -4,6 +4,11 @@ import InfoPanel from "../components/InfoPanel";
 const OPTIONS = [
   { value: "rsa2048", label: "RSA-2048", desc: "PKCS#1 v1.5 signature, fixed 256-byte size." },
   { value: "ecdsa_p256", label: "ECDSA P-256", desc: "DER-encoded (r,s) signature, ~70 bytes." },
+  {
+    value: "phone",
+    label: "Phone (hardware key)",
+    desc: "ECDSA P-256 held in the phone's Keystore. The phone signs this document.",
+  },
 ];
 
 export default function KeyCertStep({ onKeyTypeChosen }) {
@@ -13,10 +18,11 @@ export default function KeyCertStep({ onKeyTypeChosen }) {
     <div className="space-y-4">
       <h2 className="text-lg font-semibold">Choose a key algorithm</h2>
       <p className="text-sm text-gray-600 dark:text-gray-400">
-        A fresh demo root CA and end-entity signing certificate will be
-        generated locally for this session using this algorithm.
+        RSA/ECDSA generate a demo key locally for this session. "Phone" instead
+        binds the certificate to a device key already registered from the
+        eCitizen app — the phone will produce the signature.
       </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {OPTIONS.map((opt) => (
           <label
             key={opt.value}

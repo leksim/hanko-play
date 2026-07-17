@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import sessions, signing_flow
+from . import device_keys, sessions, signing_flow
 
 router = APIRouter(prefix="/api")
 
@@ -29,6 +29,18 @@ class PrepareRequest(BaseModel):
     box: Optional[tuple[float, float, float, float]] = None
     use_existing: bool = False
     key_type: str = "rsa2048"
+    # Base64 DER SubjectPublicKeyInfo of the device's hardware key. When set,
+    # the server binds the leaf cert to this key and holds no private key --
+    # the phone is the external signer.
+    device_public_key_b64: Optional[str] = None
+    # Alternatively, reference a previously registered device key by id
+    # (see POST /api/device-keys) so the web side never handles the raw key.
+    device_key_id: Optional[str] = None
+
+
+class RegisterDeviceKeyRequest(BaseModel):
+    public_key_b64: str
+    label: Optional[str] = None
 
 
 class FinishRequest(BaseModel):
@@ -51,6 +63,42 @@ def _session_or_404(session_id: str) -> Path:
     if not sessions.session_exists(session_id):
         raise HTTPException(status_code=404, detail="Session not found")
     return sessions.session_dir(session_id)
+
+
+@router.post("/device-keys")
+def register_device_key(body: RegisterDeviceKeyRequest):
+    """The phone registers its hardware public key once; the web side later
+    references it by id so no key is copy-pasted between devices."""
+    try:
+        return device_keys.register(body.public_key_b64, body.label)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/device-keys")
+def list_device_keys():
+    return {"keys": device_keys.list_all()}
+
+
+@router.get("/device-keys/latest")
+def latest_device_key():
+    rec = device_keys.latest()
+    if rec is None:
+        raise HTTPException(status_code=404, detail="No device keys registered")
+    return rec
+
+
+@router.get("/sessions/pending")
+def list_pending_sessions():
+    return {"pending": sessions.list_pending()}
+
+
+@router.get("/sessions/latest-pending")
+def latest_pending_session():
+    pending = sessions.list_pending()
+    if not pending:
+        raise HTTPException(status_code=404, detail="No sessions awaiting signature")
+    return pending[0]
 
 
 @router.post("/sessions", response_model=CreateSessionResponse)
@@ -100,9 +148,17 @@ async def prepare(session_id: str, body: PrepareRequest):
     if body.box is not None:
         field_spec["box"] = body.box
 
-    result = await signing_flow.prepare(
-        d, d / current, field_spec, {"key_type": body.key_type}
-    )
+    key_params = {"key_type": body.key_type}
+    device_pubkey = body.device_public_key_b64
+    if not device_pubkey and body.device_key_id:
+        rec = device_keys.get(body.device_key_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Unknown device_key_id")
+        device_pubkey = rec["public_key_b64"]
+    if device_pubkey:
+        key_params["device_public_key_b64"] = device_pubkey
+
+    result = await signing_flow.prepare(d, d / current, field_spec, key_params)
     return result
 
 

@@ -59,6 +59,10 @@ class FieldSpec(TypedDict, total=False):
 
 class KeyParams(TypedDict, total=False):
     key_type: KeyType
+    # When present, the leaf cert is issued around this device-held public key
+    # (base64 DER SubjectPublicKeyInfo) and no server-side signing key exists.
+    # The device (hardware Keystore/Secure Enclave) is the external signer.
+    device_public_key_b64: str
 
 
 @dataclass
@@ -178,7 +182,20 @@ async def prepare(
     revision = _next_revision(session_dir)
     field_name = field_spec.get("field_name") or f"Signature{revision}"
 
-    pki = demo_pki.generate_demo_pki(_pki_dir(session_dir, revision), key_type)
+    device_pubkey_b64 = key_params.get("device_public_key_b64")
+    if device_pubkey_b64:
+        # Device-held-key path: leaf cert is bound to the phone's hardware
+        # public key; the server never has the private key. The phone is the
+        # external signer (in place of the openssl/demo-key path).
+        import base64
+
+        pki = demo_pki.issue_leaf_for_external_key(
+            _pki_dir(session_dir, revision),
+            key_type,
+            base64.b64decode(device_pubkey_b64),
+        )
+    else:
+        pki = demo_pki.generate_demo_pki(_pki_dir(session_dir, revision), key_type)
 
     signer_cert = load_cert_from_pemder(str(pki.leaf_cert_path))
     root_cert = load_cert_from_pemder(str(pki.root_cert_path))
